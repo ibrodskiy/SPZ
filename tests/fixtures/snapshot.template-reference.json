@@ -1,0 +1,287 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-11-29T03:54:06Z",
+  "settings": {
+    "default_threshold": 30,
+    "stale_days": 7,
+    "responsible": {
+      "name": "Орлова Ирина Викторовна",
+      "email": "responsible@example.com",
+      "phone": "+7 000 000-00-00"
+    },
+    "site_url": "https://example.com/"
+  },
+  "employees": [
+    {
+      "id": "E0001",
+      "code": "235FG-XACSE",
+      "name": "Петров Пётр Петрович",
+      "position": "Машинист",
+      "email": "petrov@example.com",
+      "trainings": [
+        {
+          "name": "Охрана труда",
+          "perpetual": false,
+          "passed": false,
+          "last_date": "2025-03-14",
+          "valid_until": "2026-03-14",
+          "threshold_days": 30,
+          "needs_clarification": false,
+          "scheduled_date": null,
+          "scheduled_place": ""
+        },
+        {
+          "name": "Электробезопасность",
+          "perpetual": false,
+          "passed": false,
+          "last_date": "2026-10-05",
+          "valid_until": "2027-10-05",
+          "threshold_days": 45,
+          "needs_clarification": false,
+          "scheduled_date": null,
+          "scheduled_place": ""
+        },
+        {
+          "name": "Пожарная безопасность",
+          "perpetual": true,
+          "passed": true,
+          "last_date": null,
+          "valid_until": null,
+          "threshold_days": 30,
+          "needs_clarification": false,
+          "scheduled_date": null,
+          "scheduled_place": ""
+        },
+        {
+          "name": "Работа на высоте",
+          "perpetual": false,
+          "passed": false,
+          "last_date": "2026-09-01",
+          "valid_until": "2028-09-01",
+          "threshold_days": 30,
+          "needs_clarification": false,
+          "scheduled_date": null,
+          "scheduled_place": ""
+        }
+      ],
+      "documents": [
+        {
+          "name": "Политика обработки персональных данных",
+          "number": "П-01",
+          "acknowledged": true,
+          "ack_date": "2026-02-10",
+          "due_date": null
+        },
+        {
+          "name": "Правила внутреннего трудового распорядка",
+          "number": "ПВТР-01",
+          "acknowledged": true,
+          "ack_date": "2026-02-10",
+          "due_date": null
+        },
+        {
+          "name": "Инструкция по охране труда ИОТ-001",
+          "number": "ИОТ-001",
+          "acknowledged": true,
+          "ack_date": "2026-03-12",
+          "due_date": "2027-01-31"
+        }
+      ]
+    },
+    {
+      "id": "E0002",
+      "code": "27D2R-2DBCQ",
+      "name": "Смирнова Анна Сергеевна",
+      "position": "Бухгалтер",
+      "email": "smirnova@example.com",
+      "trainings": [
+        {
+          "name": "Охрана труда",
+          "perpetual": false,
+          "passed": false,
+          "last_date": "2025-12-01",
+          "valid_until": "2026-12-01",
+          "threshold_days": 30,
+          "needs_clarification": false,
+          "scheduled_date": null,
+          "scheduled_place": ""
+        },
+        {
+          "name": "Пожарная безопасность",
+          "perpetual": true,
+          "passed": false,
+          "last_date": null,
+          "valid_until": null,
+          "threshold_days": 30,
+          "needs_clarification": false,
+          "scheduled_date": null,
+          "scheduled_place": ""
+        }
+      ],
+      "documents": [
+        {
+          "name": "Политика обработки персональных данных",
+          "number": "П-01",
+          "acknowledged": true,
+          "ack_date": "2026-03-01",
+          "due_date": null
+        },
+        {
+          "name": "Правила внутреннего трудового распорядка",
+          "number": "ПВТР-01",
+          "acknowledged": false,
+          "ack_date": null,
+          "due_date": null
+        }
+      ]
+    },
+    {
+      "id": "E0003",
+      "code": "2AWCA-ZFN79",
+      "name": "Кузнецов Олег Иванович",
+      "position": "Слесарь",
+      "email": "",
+      "trainings": [
+        {
+          "name": "Охрана труда",
+          "perpetual": false,
+          "passed": false,
+          "last_date": null,
+          "valid_until": null,
+          "threshold_days": 30,
+          "needs_clarification": false,
+          "scheduled_date": null,
+          "scheduled_place": ""
+        },
+        {
+          "name": "Промышленная безопасность",
+          "perpetual": true,
+          "passed": false,
+          "last_date": null,
+          "valid_until": null,
+          "threshold_days": 60,
+          "needs_clarification": true,
+          "scheduled_date": "2026-12-15",
+          "scheduled_place": "Учебный центр"
+        },
+        {
+          "name": "Работа на высоте",
+          "perpetual": false,
+          "passed": false,
+          "last_date": "2024-06-01",
+          "valid_until": "2026-06-01",
+          "threshold_days": 30,
+          "needs_clarification": true,
+          "scheduled_date": null,
+          "scheduled_place": ""
+        }
+      ],
+      "documents": [
+        {
+          "name": "Политика обработки персональных данных",
+          "number": "П-01",
+          "acknowledged": true,
+          "ack_date": "2026-01-20",
+          "due_date": null
+        },
+        {
+          "name": "Правила внутреннего трудового распорядка",
+          "number": "ПВТР-01",
+          "acknowledged": false,
+          "ack_date": null,
+          "due_date": null
+        },
+        {
+          "name": "Инструкция по охране труда ИОТ-001",
+          "number": "ИОТ-001",
+          "acknowledged": false,
+          "ack_date": null,
+          "due_date": "2027-01-31"
+        },
+        {
+          "name": "Инструкция по работе на высоте ИОТ-017",
+          "number": "ИОТ-017",
+          "acknowledged": false,
+          "ack_date": null,
+          "due_date": "2026-12-31"
+        }
+      ]
+    },
+    {
+      "id": "E0004",
+      "code": "2HZJ9-ZYXEU",
+      "name": "Лебедева Ольга Викторовна",
+      "position": "Машинист",
+      "email": "lebedeva@example.com",
+      "trainings": [
+        {
+          "name": "Охрана труда",
+          "perpetual": false,
+          "passed": false,
+          "last_date": "2026-11-01",
+          "valid_until": "2027-11-01",
+          "threshold_days": 30,
+          "needs_clarification": false,
+          "scheduled_date": null,
+          "scheduled_place": ""
+        },
+        {
+          "name": "Электробезопасность",
+          "perpetual": false,
+          "passed": false,
+          "last_date": "2026-10-20",
+          "valid_until": "2027-10-20",
+          "threshold_days": 45,
+          "needs_clarification": false,
+          "scheduled_date": null,
+          "scheduled_place": ""
+        },
+        {
+          "name": "Пожарная безопасность",
+          "perpetual": true,
+          "passed": true,
+          "last_date": null,
+          "valid_until": null,
+          "threshold_days": 30,
+          "needs_clarification": false,
+          "scheduled_date": null,
+          "scheduled_place": ""
+        },
+        {
+          "name": "Работа на высоте",
+          "perpetual": false,
+          "passed": false,
+          "last_date": "2026-05-15",
+          "valid_until": "2028-05-15",
+          "threshold_days": 30,
+          "needs_clarification": false,
+          "scheduled_date": null,
+          "scheduled_place": ""
+        }
+      ],
+      "documents": [
+        {
+          "name": "Политика обработки персональных данных",
+          "number": "П-01",
+          "acknowledged": true,
+          "ack_date": "2026-02-05",
+          "due_date": null
+        },
+        {
+          "name": "Правила внутреннего трудового распорядка",
+          "number": "ПВТР-01",
+          "acknowledged": true,
+          "ack_date": "2026-02-05",
+          "due_date": null
+        },
+        {
+          "name": "Инструкция по охране труда ИОТ-001",
+          "number": "ИОТ-001",
+          "acknowledged": true,
+          "ack_date": "2026-04-01",
+          "due_date": "2027-01-31"
+        }
+      ]
+    }
+  ]
+}

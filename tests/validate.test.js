@@ -179,3 +179,50 @@ test('isValidCode проверяет длину и набор символов',
   assert.equal(isValidCode('AAAAA-22221'), false);
   assert.equal(isValidCode(''), false);
 });
+
+// Эталон собирается из excel/template/Учет_обучения_шаблон.xlsx командой
+// python tools/build_reference_snapshot.py. Если шаблон изменили — пересоберите файл.
+const REFERENCE_PATH = path.join(__dirname, 'fixtures', 'snapshot.template-reference.json');
+
+function readReference() {
+  return JSON.parse(fs.readFileSync(REFERENCE_PATH, 'utf8'));
+}
+
+test('эталон из шаблона Excel проходит проверку схемы', () => {
+  const result = validateSnapshot(readReference());
+  assert.equal(result.ok, true, errorsText(result));
+  assert.equal(result.errors.length, 0);
+});
+
+test('в эталоне из шаблона есть все демонстрационные ситуации', () => {
+  const reference = readReference();
+  const today = reference.generated_at.slice(0, 10);
+  const trainings = reference.employees.flatMap((employee) => employee.trainings);
+  const documents = reference.employees.flatMap((employee) => employee.documents);
+
+  assert.equal(reference.employees.length, 4, 'уволенный сотрудник не должен попадать в снимок');
+  assert.ok(trainings.some((training) => training.perpetual && training.passed), 'нет бессрочного пройденного');
+  assert.ok(trainings.some((training) => training.perpetual && !training.passed), 'нет бессрочного непройденного');
+  assert.ok(trainings.some((training) => training.needs_clarification), 'нет обучения «требует уточнения»');
+  assert.ok(
+    trainings.some((training) => training.valid_until !== null && training.valid_until < today),
+    'нет просроченного обучения',
+  );
+  assert.ok(
+    trainings.some((training) => !training.perpetual && training.last_date !== null && training.valid_until > today),
+    'нет обучения с будущим сроком',
+  );
+  assert.ok(
+    trainings.some((training) => training.last_date === null && training.valid_until === null),
+    'нет обязательного обучения без записи',
+  );
+  assert.ok(documents.some((document) => document.acknowledged), 'нет ознакомленного документа');
+  assert.ok(documents.some((document) => !document.acknowledged), 'нет документа без ознакомления');
+  assert.ok(documents.some((document) => document.due_date !== null), 'нет документа со сроком ознакомления');
+});
+
+test('эталон содержит только действующих сотрудников из шаблона', () => {
+  const reference = readReference();
+  const ids = reference.employees.map((employee) => employee.id).sort();
+  assert.deepEqual(ids, ['E0001', 'E0002', 'E0003', 'E0004']);
+});
