@@ -32,9 +32,12 @@ DEFAULT_MODULE = PROJECT_ROOT / "vba" / "SnapshotExport.bas"
 BUILTIN_TYPES = {
     "any", "application", "boolean", "byte", "chart", "collection", "currency",
     "date", "decimal", "dictionary", "double", "font", "integer", "long",
-    "object", "range", "shape", "single", "string", "variant", "workbook",
-    "worksheet", "worksheetfunction",
+    "object", "range", "shape", "single", "string", "variant", "vbmsgboxresult",
+    "workbook", "worksheet", "worksheetfunction",
 }
+
+# Типы, значения которых присваиваются только через Set.
+OBJECT_TYPES = {"collection", "dictionary", "object", "range", "workbook", "worksheet", "application"}
 
 # Зарезервированные слова и встроенные функции VBA: их нельзя использовать
 # как имена переменных, параметров и процедур.
@@ -433,13 +436,18 @@ def audit(text: str) -> list[Finding]:
         # функция должна присваивать результат
         if procedure["kind"] == "function":
             assigned = False
-            pattern = re.compile(r"^\s*(?:Set\s+)?" + re.escape(procedure["name"]) + r"\s*=", re.IGNORECASE)
+            needs_set = procedure["return_type"].lower() in OBJECT_TYPES
+            set_prefix = r"(?:Set\s+)?" if not needs_set else r"Set\s+"
+            pattern = re.compile(r"^\s*" + set_prefix + re.escape(procedure["name"]) + r"\s*=", re.IGNORECASE)
             for index in body_lines:
                 if pattern.match(masked[index]):
                     assigned = True
                     break
             if not assigned:
-                findings.append(Finding("возврат", f"функция {procedure['name']} не присваивает результат", procedure["start"] + 1))
+                suffix = " (возвращается объект — нужно Set)" if needs_set else ""
+                findings.append(
+                    Finding("возврат", f"функция {procedure['name']} не присваивает результат{suffix}", procedure["start"] + 1)
+                )
 
         # присваивания необъявленным переменным и счётчики For
         for index in body_lines:

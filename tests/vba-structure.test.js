@@ -24,8 +24,8 @@ const MODULE_PATH = path.join(__dirname, '..', 'vba', 'SnapshotExport.bas');
 const BUILTIN_TYPES = new Set([
   'any', 'application', 'boolean', 'byte', 'chart', 'collection', 'currency',
   'date', 'decimal', 'dictionary', 'double', 'font', 'integer', 'long',
-  'object', 'range', 'shape', 'single', 'string', 'variant', 'workbook',
-  'worksheet', 'worksheetfunction',
+  'object', 'range', 'shape', 'single', 'string', 'variant', 'vbmsgboxresult',
+  'workbook', 'worksheet', 'worksheetfunction',
 ]);
 
 const PROCEDURE_START = /^\s*(?:(Public|Private)\s+)?(Sub|Function)\s+(\w+)\s*\(/i;
@@ -209,4 +209,25 @@ test('каждая функция присваивает возвращаемо�
   }
 
   assert.deepEqual(problems, [], `функции без присваивания результата: ${problems.join(', ')}`);
+});
+
+test('блоки открыты и закрыты парно', () => {
+  const lines = maskedLines();
+  const count = (pattern) => lines.filter((line) => pattern.test(line)).length;
+
+  const pairs = [
+    ['If / End If', /^\s*If\b.*\bThen\s*$/i, /^\s*End If\s*$/i],
+    ['For / Next', /^\s*For\b/i, /^\s*Next\b/i],
+    ['Do / Loop', /^\s*Do\b/i, /^\s*Loop\b/i],
+    ['With / End With', /^\s*With\b/i, /^\s*End With\s*$/i],
+    ['Select Case / End Select', /^\s*Select Case\b/i, /^\s*End Select\s*$/i],
+    ['Type / End Type', /^\s*(?:(?:Public|Private)\s+)?Type\s+\w+/i, /^\s*End Type\s*$/i],
+    ['Enum / End Enum', /^\s*(?:(?:Public|Private)\s+)?Enum\s+\w+/i, /^\s*End Enum\s*$/i],
+  ];
+
+  for (const [label, openPattern, closePattern] of pairs) {
+    const open = count(openPattern);
+    const close = count(closePattern);
+    assert.equal(open, close, `${label}: открытий ${open}, закрытий ${close}`);
+  }
 });

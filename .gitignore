@@ -27,3 +27,7 @@ excel/**/*.xlsm
 output/
 tmp/
 secrets/
+
+# Кэш Python: появляется после запуска tools/build_vba.py и tools/vba_lint.py
+__pycache__/
+*.pyc

@@ -87,6 +87,17 @@ Private Const MIN_STALE As Long = 1
 Private Const MAX_STALE As Long = 60
 Private Const MAX_PROBLEMS As Long = 40
 
+' ---------------------------- публикация ------------------------------------
+Private Const ENV_APPS_SCRIPT_URL As String = "APPS_SCRIPT_URL"
+Private Const ENV_PUBLISH_KEY As String = "PUBLISH_KEY"
+Private Const HTTP_TIMEOUT_MS As Long = 15000
+Private Const HTTP_RECEIVE_TIMEOUT_MS As Long = 90000
+Private Const MAX_REDIRECTS As Long = 3
+Private Const MAX_SNAPSHOT_COPIES As Long = 20
+Private Const SNAPSHOT_KEEP_DAYS As Long = 30
+Private Const MAX_RESPONSE_SNIPPET As Long = 200
+Private Const SHRINK_ALERT_PERCENT As Long = 20
+
 ' ---------------------------- типы ------------------------------------------
 ' Type обязан стоять в разделе объявлений — до первой процедуры, иначе VBA
 ' сообщает «User-defined type not defined» на каждом использовании типа.
@@ -130,6 +141,7 @@ Private mNo As String
 Private mDismissed As String
 Private mTitleCheck As String
 Private mTitleExport As String
+Private mTitlePublish As String
 
 ' Собирает все русские тексты модуля. Вызывается перед работой с книгой.
 Private Sub InitText()
@@ -150,6 +162,7 @@ Private Sub InitText()
 
     mTitleCheck = R("Проверка перед выгрузкой")
     mTitleExport = R("Выгрузка снимка")
+    mTitlePublish = R("Публикация снимка")
 End Sub
 
 ''' Собирает строку из 16-ричных кодов UTF-16: "041D0430" -> "На".
@@ -204,6 +217,65 @@ Public Sub ExportSnapshotToFile()
            R("В файле есть коды доступа: не пересылайте его и не добавляйте в git.") & _
            IIf(Len(warnings) > 0, vbCrLf & vbCrLf & R("Обратите внимание:") & vbCrLf & warnings, ""), _
            vbInformation, R("Выгрузка снимка")
+End Sub
+
+''' Публикует снимок в веб-приложение Apps Script. Назначается на кнопку «Опубликовать».
+Public Sub PublishSnapshot()
+    Dim problems As String
+    Dim snapshotJson As String
+    Dim previousEmployees As Long
+    Dim warning As String
+    Dim answer As VbMsgBoxResult
+    Dim targetUrl As String
+    Dim publishKey As String
+    Dim requestBody As String
+    Dim payload As Variant
+    Dim responseText As String
+    Dim statusCode As Long
+    Dim failure As String
+
+    problems = PreExportCheck()
+    If Len(problems) > 0 Then
+        MsgBox R("Публикация отменена. Исправьте проблемы:") & vbCrLf & vbCrLf & problems, _
+               vbExclamation, mTitlePublish
+        Exit Sub
+    End If
+
+    snapshotJson = BuildSnapshotJson()
+
+    targetUrl = ReadUrlSetting()
+    If Len(targetUrl) = 0 Then
+        MsgBox R("Адрес не задан — публикация отменена."), vbExclamation, mTitlePublish
+        Exit Sub
+    End If
+
+    If Not IsHttpsUrl(targetUrl) Then
+        MsgBox R("Адрес веб-приложения должен начинаться с https://"), vbExclamation, mTitlePublish
+        Exit Sub
+    End If
+
+    publishKey = ReadKeySetting()
+    If Len(publishKey) = 0 Then
+        MsgBox R("Ключ не задан — публикация отменена."), vbExclamation, mTitlePublish
+        Exit Sub
+    End If
+
+    previousEmployees = PreviousSnapshotEmployees()
+    warning = ComparisonWarning(previousEmployees)
+
+    answer = MsgBox(ConfirmationText(warning), vbYesNo + vbQuestion, mTitlePublish)
+    If answer <> vbYes Then Exit Sub
+
+    requestBody = BuildPublishRequest(publishKey, snapshotJson)
+    payload = Utf8Bytes(requestBody)
+
+    failure = HttpPostSnapshot(targetUrl, payload, responseText, statusCode)
+    If Len(failure) > 0 Then
+        MsgBox failure, vbExclamation, mTitlePublish
+        Exit Sub
+    End If
+
+    HandlePublishResponse responseText, statusCode, snapshotJson, publishKey
 End Sub
 
 ''' Сохраняет снимок в указанный файл без диалогов (удобно для автоматической проверки).
@@ -1395,3 +1467,685 @@ failed:
     If Not textStream Is Nothing Then textStream.Close
     Err.Raise vbObjectError + 514, "SnapshotExport", R("Не удалось записать файл: ") & filePath
 End Sub
+
+' ============================================================================
+'  Публикация: настройки, сравнение с прошлой публикацией, журнал копий
+' ============================================================================
+
+''' Адрес веб-приложения: переменная окружения, иначе вопрос в InputBox.
+Private Function ReadUrlSetting() As String
+    Dim value As String
+
+    value = Trim$(Environ$(ENV_APPS_SCRIPT_URL))
+    If Len(value) = 0 Then
+        value = Trim$(InputBox(R("Введите адрес веб-приложения Apps Script"), mTitlePublish))
+    End If
+
+    ReadUrlSetting = value
+End Function
+
+''' Ключ публикации: переменная окружения, иначе вопрос в InputBox. Никуда не сохраняется.
+Private Function ReadKeySetting() As String
+    Dim value As String
+
+    value = Trim$(Environ$(ENV_PUBLISH_KEY))
+    If Len(value) = 0 Then
+        value = Trim$(InputBox(R("Введите ключ публикации"), mTitlePublish))
+    End If
+
+    ReadKeySetting = value
+End Function
+
+Private Function IsHttpsUrl(ByVal value As String) As Boolean
+    IsHttpsUrl = (Left$(LCase$(Trim$(value)), 8) = "https://")
+End Function
+
+''' Папка с копиями опубликованных снимков рядом с книгой.
+Private Function SnapshotsFolder() As String
+    Dim basePath As String
+
+    basePath = ThisWorkbook.Path
+    If Len(basePath) = 0 Then basePath = Environ$("USERPROFILE")
+    If Len(basePath) = 0 Then basePath = CurDir$
+
+    SnapshotsFolder = basePath & Application.PathSeparator & "secrets" & _
+                      Application.PathSeparator & "snapshots"
+End Function
+
+''' Создаёт папку со всеми родителями. Возвращает True, если папка есть.
+Private Function EnsureFolder(ByVal folderPath As String) As Boolean
+    Dim parentPath As String
+    Dim separatorPosition As Long
+
+    If Len(folderPath) = 0 Then Exit Function
+
+    If FolderExists(folderPath) Then
+        EnsureFolder = True
+        Exit Function
+    End If
+
+    separatorPosition = InStrRev(folderPath, Application.PathSeparator)
+    If separatorPosition > 1 Then
+        parentPath = Left$(folderPath, separatorPosition - 1)
+        If Not FolderExists(parentPath) Then
+            If Not EnsureFolder(parentPath) Then Exit Function
+        End If
+    End If
+
+    On Error Resume Next
+    MkDir folderPath
+    Err.Clear
+    On Error GoTo 0
+
+    EnsureFolder = FolderExists(folderPath)
+End Function
+
+''' Сохраняет копию отправленного снимка (без ключа). Пустая строка — не удалось.
+Private Function SaveSnapshotCopy(ByVal snapshotJson As String) As String
+    Dim folder As String
+    Dim fileName As String
+
+    folder = SnapshotsFolder()
+    If Not EnsureFolder(folder) Then Exit Function
+
+    fileName = folder & Application.PathSeparator & "snapshot_" & _
+               Format$(Now, "yyyymmdd") & "_" & Format$(Now, "hhnnss") & ".json"
+
+    On Error GoTo failed
+    WriteUtf8NoBom fileName, snapshotJson
+    CleanupSnapshotCopies folder
+    SaveSnapshotCopy = fileName
+    Exit Function
+
+failed:
+    SaveSnapshotCopy = ""
+End Function
+
+''' Удаляет копии старше SNAPSHOT_KEEP_DAYS дней, затем оставляет последние MAX_SNAPSHOT_COPIES.
+Private Sub CleanupSnapshotCopies(ByVal folder As String)
+    Dim files As Collection
+    Dim index As Long
+    Dim path As String
+
+    Set files = ListSnapshots(folder)
+    For index = files.Count To 1 Step -1
+        path = CStr(files(index))
+        On Error Resume Next
+        If DateDiff("d", FileDateTime(path), Now) > SNAPSHOT_KEEP_DAYS Then
+            Kill path
+        End If
+        Err.Clear
+        On Error GoTo 0
+    Next index
+
+    Do While CountSnapshotFiles(folder) > MAX_SNAPSHOT_COPIES
+        path = OldestSnapshotFile(folder)
+        If Len(path) = 0 Then Exit Do
+
+        On Error Resume Next
+        Kill path
+        Err.Clear
+        On Error GoTo 0
+
+        If Len(Dir$(path)) > 0 Then Exit Do
+    Loop
+End Sub
+
+Private Function ListSnapshots(ByVal folder As String) As Collection
+    Dim result As Collection
+    Dim fileName As String
+
+    Set result = New Collection
+
+    If Len(folder) = 0 Then
+        Set ListSnapshots = result
+        Exit Function
+    End If
+
+    If Not FolderExists(folder) Then
+        Set ListSnapshots = result
+        Exit Function
+    End If
+
+    fileName = Dir$(folder & Application.PathSeparator & "snapshot_*.json")
+    Do While Len(fileName) > 0
+        result.Add folder & Application.PathSeparator & fileName
+        fileName = Dir$
+    Loop
+
+    Set ListSnapshots = result
+End Function
+
+Private Function CountSnapshotFiles(ByVal folder As String) As Long
+    Dim files As Collection
+
+    Set files = ListSnapshots(folder)
+    CountSnapshotFiles = files.Count
+End Function
+
+Private Function OldestSnapshotFile(ByVal folder As String) As String
+    Dim files As Collection
+    Dim index As Long
+    Dim path As String
+    Dim oldestPath As String
+    Dim oldestDate As Date
+    Dim currentDate As Date
+
+    Set files = ListSnapshots(folder)
+
+    For index = 1 To files.Count
+        path = CStr(files(index))
+        On Error Resume Next
+        currentDate = FileDateTime(path)
+        Err.Clear
+        On Error GoTo 0
+
+        If Len(oldestPath) = 0 Or currentDate < oldestDate Then
+            oldestDate = currentDate
+            oldestPath = path
+        End If
+    Next index
+
+    OldestSnapshotFile = oldestPath
+End Function
+
+''' Сколько сотрудников было в прошлой публикации. 0 — прошлых копий нет.
+Private Function PreviousSnapshotEmployees() As Long
+    Dim files As Collection
+    Dim index As Long
+    Dim path As String
+    Dim newestPath As String
+    Dim newestDate As Date
+    Dim currentDate As Date
+
+    Set files = ListSnapshots(SnapshotsFolder())
+
+    For index = 1 To files.Count
+        path = CStr(files(index))
+        On Error Resume Next
+        currentDate = FileDateTime(path)
+        Err.Clear
+        On Error GoTo 0
+
+        If Len(newestPath) = 0 Or currentDate > newestDate Then
+            newestDate = currentDate
+            newestPath = path
+        End If
+    Next index
+
+    If Len(newestPath) > 0 Then
+        PreviousSnapshotEmployees = CountEmployeeIds(ReadTextFileUtf8(newestPath))
+    End If
+End Function
+
+''' Считает сотрудников в готовом JSON по ключу id.
+Private Function CountEmployeeIds(ByVal json As String) As Long
+    Dim pattern As String
+    Dim position As Long
+    Dim total As Long
+
+    pattern = Chr$(34) & "id" & Chr$(34) & ":"
+    position = InStr(1, json, pattern, vbTextCompare)
+
+    Do While position > 0
+        total = total + 1
+        position = InStr(position + Len(pattern), json, pattern, vbTextCompare)
+    Loop
+
+    CountEmployeeIds = total
+End Function
+
+Private Function ReadTextFileUtf8(ByVal filePath As String) As String
+    Dim stream As Object
+
+    On Error GoTo failed
+
+    Set stream = CreateObject("ADODB.Stream")
+    stream.Type = 2
+    stream.Charset = "utf-8"
+    stream.Open
+    stream.LoadFromFile filePath
+    ReadTextFileUtf8 = stream.ReadText
+    stream.Close
+    Exit Function
+
+failed:
+    ReadTextFileUtf8 = ""
+End Function
+
+''' Предупреждение перед публикацией: 0 сотрудников или падение на 20% и более.
+Private Function ComparisonWarning(ByVal previousEmployees As Long) As String
+    If mEmployeesCount = 0 Then
+        ComparisonWarning = R("Внимание: в снимке 0 сотрудников.")
+        Exit Function
+    End If
+
+    If previousEmployees > 0 Then
+        If mEmployeesCount * 100 <= previousEmployees * (100 - SHRINK_ALERT_PERCENT) Then
+            ComparisonWarning = R("Внимание: сотрудников стало меньше на 20% и более (было ") & _
+                previousEmployees & R(", сейчас ") & mEmployeesCount & R(").")
+        End If
+    End If
+End Function
+
+Private Function ConfirmationText(ByVal warning As String) As String
+    Dim text As String
+
+    text = R("Сотрудников: ") & mEmployeesCount & vbCrLf & _
+           R("Обучений: ") & mTrainingsCount & vbCrLf & _
+           R("Документов: ") & mDocumentsCount & vbCrLf & vbCrLf
+
+    If Len(warning) > 0 Then
+        text = text & warning & vbCrLf & vbCrLf
+    End If
+
+    ConfirmationText = text & R("Опубликовать ") & mEmployeesCount & R(" сотрудников?")
+End Function
+
+Private Function BuildPublishRequest(ByVal publishKey As String, ByVal snapshotJson As String) As String
+    BuildPublishRequest = "{" & vbCrLf & _
+        "  ""key"": " & JsonString(publishKey) & "," & vbCrLf & _
+        "  ""snapshot"": " & snapshotJson & vbCrLf & "}"
+End Function
+
+''' Строка в UTF-8 без BOM. Возвращается Variant: VBA не умеет возвращать массивы иначе.
+Private Function Utf8Bytes(ByVal text As String) As Variant
+    Dim textStream As Object
+    Dim binaryStream As Object
+    Dim header As Variant
+    Dim hasBom As Boolean
+
+    Set textStream = CreateObject("ADODB.Stream")
+    textStream.Type = 2
+    textStream.Charset = "utf-8"
+    textStream.Open
+    textStream.WriteText text
+    textStream.Position = 0
+
+    Set binaryStream = CreateObject("ADODB.Stream")
+    binaryStream.Type = 1
+    binaryStream.Open
+    textStream.CopyTo binaryStream
+    binaryStream.Position = 0
+
+    If binaryStream.Size >= 3 Then
+        header = binaryStream.Read(3)
+        hasBom = (header(0) = &HEF&) And (header(1) = &HBB&) And (header(2) = &HBF&)
+    End If
+
+    If hasBom Then
+        binaryStream.Position = 3
+    Else
+        binaryStream.Position = 0
+    End If
+
+    Utf8Bytes = binaryStream.Read
+
+    binaryStream.Close
+    textStream.Close
+End Function
+
+''' Убирает ключ из текста, чтобы он не попал в сообщение об ошибке.
+Private Function RedactSecret(ByVal text As String, ByVal secret As String) As String
+    If Len(secret) = 0 Then
+        RedactSecret = text
+        Exit Function
+    End If
+
+    RedactSecret = Replace(text, secret, R("[ключ скрыт]"))
+End Function
+
+' ============================================================================
+'  Публикация: HTTP
+' ============================================================================
+
+''' Отправляет POST и вручную обрабатывает 302: GET на Location.
+Private Function HttpPostSnapshot(ByVal targetUrl As String, ByRef payload As Variant, _
+                                  ByRef responseText As String, ByRef statusCode As Long) As String
+    Dim http As Object
+    Dim responseBytes As Variant
+    Dim location As String
+    Dim redirects As Long
+
+    On Error GoTo failed
+
+    Set http = CreateObject("WinHttp.WinHttpRequest.5.1")
+
+    ' Автоматические переходы выключаем: Apps Script отвечает 302 на POST.
+    On Error Resume Next
+    http.Option(6) = False
+    Err.Clear
+
+    On Error GoTo failed
+    http.SetTimeouts HTTP_TIMEOUT_MS, HTTP_TIMEOUT_MS, HTTP_TIMEOUT_MS, HTTP_RECEIVE_TIMEOUT_MS
+    http.Open "POST", targetUrl, False
+    http.SetRequestHeader "Content-Type", "text/plain; charset=utf-8"
+    http.Send payload
+
+    statusCode = http.Status
+    redirects = 0
+
+    Do While IsRedirectStatus(statusCode) And redirects < MAX_REDIRECTS
+        location = Trim$(http.GetResponseHeader("Location"))
+        If Len(location) = 0 Then Exit Do
+
+        redirects = redirects + 1
+        http.Open "GET", ResolveUrl(targetUrl, location), False
+        http.Send
+        statusCode = http.Status
+    Loop
+
+    responseBytes = http.ResponseBody
+    responseText = BytesToStringUtf8(responseBytes)
+    HttpPostSnapshot = ""
+    Exit Function
+
+failed:
+    HttpPostSnapshot = R("Не удалось соединиться с сервером: ") & Err.Description
+End Function
+
+Private Function IsRedirectStatus(ByVal statusCode As Long) As Boolean
+    Select Case statusCode
+        Case 301, 302, 303, 307, 308
+            IsRedirectStatus = True
+    End Select
+End Function
+
+''' Достраивает относительный Location до полного адреса.
+Private Function ResolveUrl(ByVal baseUrl As String, ByVal location As String) As String
+    Dim schemeEnd As Long
+    Dim hostEnd As Long
+    Dim baseRoot As String
+    Dim lowerLocation As String
+
+    lowerLocation = LCase$(location)
+
+    If Left$(lowerLocation, 7) = "http://" Or Left$(lowerLocation, 8) = "https://" Then
+        ResolveUrl = location
+        Exit Function
+    End If
+
+    schemeEnd = InStr(1, baseUrl, "://")
+    If schemeEnd = 0 Then
+        ResolveUrl = location
+        Exit Function
+    End If
+
+    hostEnd = InStr(schemeEnd + 3, baseUrl, "/")
+    If hostEnd = 0 Then
+        baseRoot = baseUrl & "/"
+    Else
+        baseRoot = Left$(baseUrl, hostEnd)
+    End If
+
+    If Left$(location, 1) = "/" Then
+        ResolveUrl = Left$(baseRoot, Len(baseRoot) - 1) & location
+    Else
+        ResolveUrl = baseRoot & location
+    End If
+End Function
+
+Private Function BytesToStringUtf8(ByRef bytes As Variant) As String
+    Dim stream As Object
+
+    On Error GoTo failed
+
+    Set stream = CreateObject("ADODB.Stream")
+    stream.Type = 1
+    stream.Open
+    stream.Write bytes
+    stream.Position = 0
+    stream.Type = 2
+    stream.Charset = "utf-8"
+    BytesToStringUtf8 = stream.ReadText
+    stream.Close
+    Exit Function
+
+failed:
+    BytesToStringUtf8 = ""
+End Function
+
+' ============================================================================
+'  Публикация: разбор ответа сервера
+' ============================================================================
+
+Private Sub HandlePublishResponse(ByVal responseText As String, ByVal statusCode As Long, _
+                                  ByVal snapshotJson As String, ByVal publishKey As String)
+    Dim text As String
+    Dim okToken As String
+    Dim errorCode As String
+    Dim details As Collection
+    Dim message As String
+    Dim savedPath As String
+    Dim publishedAt As String
+    Dim count As Long
+    Dim index As Long
+
+    text = Trim$(responseText)
+
+    If Len(text) = 0 Then
+        MsgBox R("Сервер вернул пустой ответ."), vbExclamation, mTitlePublish
+        Exit Sub
+    End If
+
+    If Left$(text, 1) <> "{" Then
+        MsgBox R("Сервер ответил не так, как ожидалось (код ") & statusCode & R("):") & vbCrLf & vbCrLf & _
+               Left$(RedactSecret(text, publishKey), MAX_RESPONSE_SNIPPET), vbExclamation, mTitlePublish
+        Exit Sub
+    End If
+
+    okToken = LCase$(JsonGetToken(text, "ok"))
+
+    If okToken = "true" Then
+        count = CLng(JsonGetNumber(text, "count"))
+        publishedAt = JsonGetString(text, "published_at")
+        savedPath = SaveSnapshotCopy(snapshotJson)
+
+        message = R("Опубликовано: ") & count & R(" сотрудников.")
+        If Len(publishedAt) > 0 Then
+            message = message & vbCrLf & R("Время сервера: ") & publishedAt
+        End If
+        If Len(savedPath) > 0 Then
+            message = message & vbCrLf & R("Копия снимка: ") & savedPath
+        End If
+
+        MsgBox message, vbInformation, mTitlePublish
+        Exit Sub
+    End If
+
+    If okToken <> "false" Then
+        MsgBox R("Сервер ответил не так, как ожидалось (нет поля ok):") & vbCrLf & vbCrLf & _
+               Left$(RedactSecret(text, publishKey), MAX_RESPONSE_SNIPPET), vbExclamation, mTitlePublish
+        Exit Sub
+    End If
+
+    errorCode = LCase$(JsonGetString(text, "error"))
+
+    Select Case errorCode
+        Case "forbidden"
+            message = R("Сервер отклонил ключ публикации. Проверьте переменную PUBLISH_KEY.")
+        Case "invalid_snapshot"
+            message = R("Снимок не прошёл проверку на сервере:")
+            Set details = JsonGetStrings(text, "details", 5)
+            For index = 1 To details.Count
+                message = message & vbCrLf & R("— ") & details(index)
+            Next index
+        Case "server_not_configured"
+            message = R("Сервер не настроен: не заданы свойства PUBLISH_KEY и HASH_SECRET.")
+        Case "busy"
+            message = R("Сервер занят другой публикацией. Повторите через минуту.")
+        Case "bad_request"
+            message = R("Сервер не понял запрос (bad_request).")
+        Case Else
+            message = R("Сервер вернул ошибку: ") & errorCode
+    End Select
+
+    MsgBox message, vbExclamation, mTitlePublish
+End Sub
+
+''' Позиция значения поля JSON или 0, если поля нет.
+Private Function JsonFindValueStart(ByVal json As String, ByVal key As String) As Long
+    Dim pattern As String
+    Dim position As Long
+
+    pattern = Chr$(34) & key & Chr$(34)
+    position = InStr(1, json, pattern, vbTextCompare)
+
+    Do While position > 0
+        position = JsonSkipSpaces(json, position + Len(pattern))
+        If position <= Len(json) Then
+            If Mid$(json, position, 1) = ":" Then
+                JsonFindValueStart = JsonSkipSpaces(json, position + 1)
+                Exit Function
+            End If
+        End If
+        position = InStr(position + Len(pattern), json, pattern, vbTextCompare)
+    Loop
+
+    JsonFindValueStart = 0
+End Function
+
+Private Function JsonSkipSpaces(ByVal json As String, ByVal position As Long) As Long
+    Do While position <= Len(json)
+        Select Case Mid$(json, position, 1)
+            Case " ", vbTab, vbCr, vbLf
+                position = position + 1
+            Case Else
+                Exit Do
+        End Select
+    Loop
+
+    JsonSkipSpaces = position
+End Function
+
+''' Читает строку JSON с экранированием. Позиция сдвигается за закрывающую кавычку.
+Private Function JsonParseString(ByVal json As String, ByRef position As Long) As String
+    Dim result As String
+    Dim symbol As String
+    Dim hexCode As String
+    Dim charCode As Long
+
+    If Mid$(json, position, 1) <> Chr$(34) Then Exit Function
+
+    position = position + 1
+
+    Do While position <= Len(json)
+        symbol = Mid$(json, position, 1)
+
+        If symbol = Chr$(34) Then
+            JsonParseString = result
+            position = position + 1
+            Exit Function
+        End If
+
+        If symbol = "\" Then
+            position = position + 1
+            symbol = Mid$(json, position, 1)
+
+            Select Case symbol
+                Case Chr$(34)
+                    result = result & Chr$(34)
+                Case "\"
+                    result = result & "\"
+                Case "/"
+                    result = result & "/"
+                Case "b"
+                    result = result & Chr$(8)
+                Case "f"
+                    result = result & Chr$(12)
+                Case "n"
+                    result = result & Chr$(10)
+                Case "r"
+                    result = result & Chr$(13)
+                Case "t"
+                    result = result & Chr$(9)
+                Case "u"
+                    hexCode = Mid$(json, position + 1, 4)
+                    charCode = CLng("&H" & hexCode)
+                    result = result & ChrW(charCode)
+                    position = position + 4
+            End Select
+
+            position = position + 1
+        Else
+            result = result & symbol
+            position = position + 1
+        End If
+    Loop
+End Function
+
+Private Function JsonGetString(ByVal json As String, ByVal key As String) As String
+    Dim position As Long
+
+    position = JsonFindValueStart(json, key)
+    If position = 0 Then Exit Function
+    If Mid$(json, position, 1) <> Chr$(34) Then Exit Function
+
+    JsonGetString = JsonParseString(json, position)
+End Function
+
+''' Значение простого вида: true, false, число. Строки и объекты сюда не попадают.
+Private Function JsonGetToken(ByVal json As String, ByVal key As String) As String
+    Dim position As Long
+    Dim index As Long
+    Dim symbol As String
+
+    position = JsonFindValueStart(json, key)
+    If position = 0 Then Exit Function
+
+    index = position
+    Do While index <= Len(json)
+        symbol = Mid$(json, index, 1)
+        If symbol = "," Or symbol = "}" Or symbol = "]" Or symbol = " " Then Exit Do
+        If symbol = vbCr Or symbol = vbLf Or symbol = vbTab Then Exit Do
+        index = index + 1
+    Loop
+
+    JsonGetToken = Mid$(json, position, index - position)
+End Function
+
+Private Function JsonGetNumber(ByVal json As String, ByVal key As String) As Double
+    Dim token As String
+
+    token = JsonGetToken(json, key)
+    If Len(token) = 0 Then Exit Function
+
+    JsonGetNumber = Val(token)
+End Function
+
+''' Первые limit строк из массива строк.
+Private Function JsonGetStrings(ByVal json As String, ByVal key As String, ByVal limit As Long) As Collection
+    Dim result As Collection
+    Dim position As Long
+
+    Set result = New Collection
+    position = JsonFindValueStart(json, key)
+
+    If position = 0 Then
+        Set JsonGetStrings = result
+        Exit Function
+    End If
+
+    If Mid$(json, position, 1) <> "[" Then
+        Set JsonGetStrings = result
+        Exit Function
+    End If
+
+    position = position + 1
+
+    Do While position <= Len(json) And result.Count < limit
+        position = JsonSkipSpaces(json, position)
+        If Mid$(json, position, 1) = "]" Then Exit Do
+
+        If Mid$(json, position, 1) = Chr$(34) Then
+            result.Add JsonParseString(json, position)
+        Else
+            Exit Do
+        End If
+
+        position = JsonSkipSpaces(json, position)
+        If Mid$(json, position, 1) = "," Then position = position + 1
+    Loop
+
+    Set JsonGetStrings = result
+End Function
