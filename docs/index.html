@@ -5,26 +5,107 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#2B5E4A">
+  <meta name="description" content="Сроки обучений, инструктажей и ознакомления с документами по коду доступа.">
+  <meta name="apple-mobile-web-app-title" content="Проверка знаний">
   <title>Проверка знаний</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png" sizes="192x192" type="image/png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-  <header class="header">
-    <h1 class="header__title">Проверка знаний</h1>
+  <a class="skip-link" href="#main">Перейти к содержимому</a>
+
+  <header class="app-header">
+    <div class="app-header__inner">
+      <h1 class="app-header__title">Проверка знаний</h1>
+      <div class="app-header__actions">
+        <button type="button" class="button button--ghost" id="refresh-card" hidden>Обновить</button>
+        <button type="button" class="button button--ghost" id="change-code" hidden>Сменить код</button>
+      </div>
+    </div>
   </header>
 
-  <main class="content">
-    <section class="card">
-      <p class="card__lead">Сайт опубликован и работает.</p>
-      <p class="status" id="status">Ожидание скрипта…</p>
-      <noscript>
-        <p class="note">JavaScript отключён, поэтому статус и время не показаны.</p>
-      </noscript>
+  <main class="app-main" id="main">
+    <section class="screen" id="screen-code" aria-labelledby="code-title">
+      <h2 id="code-title">Введите код доступа</h2>
+      <p class="hint">Код выдаёт ответственный за обучение. В нём 10 символов, две группы по пять: <span class="nowrap">XXXXX-XXXXX</span>.</p>
+
+      <form id="code-form" novalidate>
+        <label class="field__label" for="code-input">Код доступа</label>
+        <input
+          class="field__input"
+          id="code-input"
+          name="code"
+          type="text"
+          inputmode="text"
+          autocomplete="off"
+          autocapitalize="characters"
+          autocorrect="off"
+          spellcheck="false"
+          maxlength="24"
+          placeholder="XXXXX-XXXXX"
+          aria-describedby="code-hint code-error">
+
+        <p class="hint" id="code-hint">Можно вставить персональную ссылку целиком — код подставится сам.</p>
+        <p class="error" id="code-error" role="alert" hidden></p>
+
+        <button type="submit" class="button button--primary">Показать</button>
+      </form>
+
+      <aside class="note note--ios">
+        <h3 class="note__title">Если открываете с iPhone как приложение</h3>
+        <p>У приложения на экране «Домой» своё хранилище, отдельное от Safari. Код нужно ввести здесь один раз — дальше он сохранится в приложении.</p>
+      </aside>
     </section>
 
-    <p class="version">Версия: 0.1 (заглушка)</p>
+    <section class="screen screen--center" id="screen-loading" hidden aria-live="polite">
+      <div class="spinner" aria-hidden="true"></div>
+      <p>Загружаем данные…</p>
+    </section>
+
+    <section class="screen" id="screen-message" hidden aria-live="polite">
+      <h2 id="message-title"></h2>
+      <p class="message-text" id="message-text"></p>
+      <div class="actions">
+        <button type="button" class="button button--primary" id="message-retry">Обновить</button>
+        <button type="button" class="button button--ghost" id="message-enter-code">Ввести другой код</button>
+      </div>
+    </section>
+
+    <section class="screen" id="screen-card" hidden aria-live="polite">
+      <div class="card-head">
+        <h2 id="employee-name"></h2>
+        <p class="card-head__position" id="employee-position"></p>
+        <p class="card-head__meta" id="data-freshness"></p>
+        <p class="banner banner--warning" id="stale-banner" hidden></p>
+        <p class="banner banner--offline" id="offline-banner" hidden></p>
+      </div>
+
+      <div class="sections" id="sections"></div>
+
+      <footer class="contacts" id="contacts" hidden>
+        <h2 class="contacts__title">Ответственный за обучение</h2>
+        <p id="responsible-name"></p>
+        <p id="responsible-phone"></p>
+        <p id="responsible-email"></p>
+      </footer>
+    </section>
   </main>
 
+  <footer class="app-footer">
+    <p>Если код не найден или данные неверные — обратитесь к ответственному за обучение.</p>
+  </footer>
+
+  <noscript>
+    <p class="banner banner--warning">Для работы сайта нужен JavaScript. Включите его в браузере.</p>
+  </noscript>
+
+  <script src="config.js"></script>
+  <script src="js/format.js"></script>
+  <script src="js/status.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>
