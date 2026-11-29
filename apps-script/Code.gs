@@ -1,14 +1,16 @@
 /**
- * Веб-приложение «Проверка знаний»: приём снимка данных от макроса публикации.
+ * Веб-приложение «Проверка знаний».
  *
- * На этом шаге есть только:
- *   - doPost — приём снимка от макроса (клиентский ключ публикации + блокировка);
- *   - doGet  — ответ на ping, чтобы проверить, что адрес живой.
- * Раздачи данных сотрудникам, админ-режима и кода сайта здесь нет.
+ * Что делает:
+ *   - doPost — приём снимка от макроса (ключ публикации + блокировка);
+ *   - doGet  — action=ping (жив ли адрес) и action=card (карточка сотрудника по коду).
  *
  * Коды доступа в открытом виде не попадают ни в таблицу, ни в журнал, ни в ответы:
  * в листе «Снимок» хранится только HMAC-хеш кода и карточка сотрудника без поля code.
  * В Logger/console ничего не пишется.
+ *
+ * Чистые функции карточки (поиск по хешу, сборка ответа) лежат в Lookup.gs,
+ * проверка схемы — в Validate.gs. Здесь только обращения к сервисам Google.
  */
 
 var SHEET_SNAPSHOT = 'Снимок';
@@ -22,6 +24,11 @@ var LOG_HEADERS = ['время', 'действие', 'результат', 'со
 
 var LOCK_TIMEOUT_MS = 30000;
 var MAX_DETAILS = 20;
+
+// Счётчик неудачных обращений за карточкой живёт в кэше, а не в листе «Журнал».
+var CARD_MISS_COUNT_KEY = 'card_miss_count';
+var CARD_MISS_SINCE_KEY = 'card_miss_since';
+var CARD_MISS_TTL_SECONDS = 21600; // максимум CacheService — 6 часов
 
 /**
  * Приём снимка от макроса.
@@ -78,6 +85,9 @@ function doPost(e) {
     writeMeta(snapshot, publishedAt, employeesCount);
     logEvent('publish', 'ok', employeesCount);
 
+    // Неудачные обращения к карточке сбрасываем в журнал одной строкой.
+    flushCardMisses();
+
     return jsonResponse({ ok: true, count: employeesCount, published_at: publishedAt });
   } catch (err) {
     // Клиенту не показываем внутренние подробности: в тексте ошибки могут оказаться данные.
@@ -94,11 +104,12 @@ function doPost(e) {
 }
 
 /**
- * Проверка живости адреса: /exec?action=ping
- * Никаких данных сотрудников не отдаёт.
+ * doGet: проверка живости (action=ping) и карточка сотрудника (action=card).
+ * Параметры приходят только в строке запроса; пользовательские заголовки не нужны.
  */
 function doGet(e) {
   var action = e && e.parameter ? e.parameter.action : null;
+
   if (action === 'ping') {
     return jsonResponse({
       ok: true,
@@ -106,7 +117,154 @@ function doGet(e) {
       published_at: getPublishedAt()
     });
   }
+
+  if (action === 'card') {
+    try {
+      return cardResponse(e.parameter.code);
+    } catch (err) {
+      // Наружу — только короткий код ошибки, без подробностей и стеков.
+      return jsonResponse({ ok: false, error: 'unavailable' });
+    }
+  }
+
   return jsonResponse({ ok: false, error: 'not_found' });
+}
+
+/**
+ * Карточка сотрудника по коду доступа.
+ *
+ * Возвращает ровно одного сотрудника: ни списков, ни чужих данных.
+ * Невалидный код и неизвестный код неразличимы — оба дают not_found.
+ * Пустой снимок или отсутствие секрета — unavailable.
+ */
+function cardResponse(code) {
+  var normalized = normalizeCode(code);
+
+  if (!isValidCode(normalized)) {
+    registerCardMiss();
+    return jsonResponse({ ok: false, error: 'not_found' });
+  }
+
+  var hashSecret = readHashSecret();
+  if (!hashSecret) {
+    return jsonResponse({ ok: false, error: 'unavailable' });
+  }
+
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_SNAPSHOT);
+  if (!sheet || sheet.getLastRow() < 2) {
+    return jsonResponse({ ok: false, error: 'unavailable' });
+  }
+
+  // Вся колонка A читается одним вызовом: по одному обращению к ячейке на запрос нельзя.
+  var values = sheet.getRange(2, 1, sheet.getLastRow() - 1, SNAPSHOT_HEADERS.length).getValues();
+  var hashes = [];
+
+  for (var i = 0; i < values.length; i++) {
+    var value = values[i][0];
+    hashes.push(value === null || value === undefined ? '' : String(value));
+  }
+
+  var targetHash = hashCode(normalized, hashSecret);
+  var index = findEntryIndex(hashes, targetHash);
+
+  if (index < 0) {
+    registerCardMiss();
+    return jsonResponse({ ok: false, error: 'not_found' });
+  }
+
+  var row = values[index];
+  var meta = readMetaRow();
+
+  return jsonResponse(buildCardPayload(row[2], meta.settings, {
+    published_at: meta.published_at,
+    generated_at: meta.generated_at,
+    server_time: new Date().toISOString()
+  }));
+}
+
+/** Секрет для хеширования кодов. Пустая строка, если свойство не задано. */
+function readHashSecret() {
+  try {
+    var secret = PropertiesService.getScriptProperties().getProperty('HASH_SECRET');
+    return secret || '';
+  } catch (err) {
+    return '';
+  }
+}
+
+/** Данные последней публикации из листа «Мета». Пустые значения, если публикаций нет. */
+function readMetaRow() {
+  var empty = { published_at: null, generated_at: null, settings: '' };
+
+  try {
+    var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_META);
+    if (!sheet || sheet.getLastRow() < 2) {
+      return empty;
+    }
+
+    var row = sheet.getRange(2, 1, 1, META_HEADERS.length).getValues()[0];
+
+    return {
+      published_at: toIsoOrNull(row[0]),
+      generated_at: toIsoOrNull(row[1]),
+      settings: row[4] === null || row[4] === undefined ? '' : String(row[4])
+    };
+  } catch (err) {
+    return empty;
+  }
+}
+
+/** Дата из ячейки в виде ISO-строки. */
+function toIsoOrNull(value) {
+  if (!value) {
+    return null;
+  }
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
+  return String(value);
+}
+
+/**
+ * Счётчик неудачных обращений за карточкой.
+ * Хранится в кэше, без блокировок: счётчик не влияет на ответ.
+ */
+function registerCardMiss() {
+  try {
+    var cache = CacheService.getScriptCache();
+    var current = Number(cache.get(CARD_MISS_COUNT_KEY)) || 0;
+
+    cache.put(CARD_MISS_COUNT_KEY, String(current + 1), CARD_MISS_TTL_SECONDS);
+
+    if (!cache.get(CARD_MISS_SINCE_KEY)) {
+      cache.put(CARD_MISS_SINCE_KEY, new Date().toISOString(), CARD_MISS_TTL_SECONDS);
+    }
+  } catch (err) {
+    // Кэш недоступен — запрос всё равно должен вернуть ответ.
+  }
+}
+
+/**
+ * Переносит накопленные неудачи одной строкой в «Журнал» и обнуляет счётчик.
+ * Вызывается при публикации, а также может вызываться по таймеру (триггер на функцию).
+ */
+function flushCardMisses() {
+  try {
+    var cache = CacheService.getScriptCache();
+    var count = Number(cache.get(CARD_MISS_COUNT_KEY)) || 0;
+
+    if (count <= 0) {
+      return;
+    }
+
+    var since = cache.get(CARD_MISS_SINCE_KEY) || '';
+    cache.remove(CARD_MISS_COUNT_KEY);
+    cache.remove(CARD_MISS_SINCE_KEY);
+
+    logEvent('card', 'не найден: ' + count + (since ? ' за период с ' + since : ' за период'), 0);
+  } catch (err) {
+    // Журнал не должен ломать публикацию.
+  }
 }
 
 /** Ручной запуск из редактора: создаёт недостающие листы с заголовками. */
@@ -135,28 +293,6 @@ function jsonResponse(payload) {
   return ContentService
     .createTextOutput(JSON.stringify(payload))
     .setMimeType(ContentService.MimeType.JSON);
-}
-
-/**
- * Сравнение строк без раннего выхода: время работы зависит только от длин,
- * а не от того, где строки различаются.
- */
-function constantTimeEquals(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') {
-    return false;
-  }
-  var lengthA = a.length;
-  var lengthB = b.length;
-  var length = Math.max(lengthA, lengthB);
-  var difference = lengthA ^ lengthB;
-
-  for (var i = 0; i < length; i++) {
-    var charA = i < lengthA ? a.charCodeAt(i) : 0;
-    var charB = i < lengthB ? b.charCodeAt(i) : 0;
-    difference |= charA ^ charB;
-  }
-
-  return difference === 0;
 }
 
 /** HMAC-SHA256 от нормализованного кода, hex. Открытый код нигде не сохраняется. */
